@@ -1,0 +1,36 @@
+[package]
+name = "movendo-connect"
+version = "0.1.0"
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
+btleplug = "=0.13.7"
+futures = "0.3"
+uuid = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[build-dependencies]
+slint-build = "1.19.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-android-activity-06", "renderer-software"] }
+jni = "0.22"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit", "renderer-skia"] }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit", "renderer-software"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
