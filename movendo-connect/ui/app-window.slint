@@ -1,3 +1,5 @@
+import "fonts/DMSans.ttf";
+import "fonts/DMSerifDisplay-Regular.ttf";
 import { ListView } from "std-widgets.slint";
 
 component Action inherits Rectangle {
@@ -26,6 +28,7 @@ component Action inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Movendo Connect";
+    default-font-family: "DM Sans";
     preferred-width: 390px;
     preferred-height: 800px;
     background: @linear-gradient(165deg, #0b111c 5%, #1a2b47 65%, #30496c 100%);
@@ -36,13 +39,13 @@ export component AppWindow inherits Window {
     in property <[string]> devices;
     callback select(int);
 
-    Text {
-        y: parent.height * 0.095;
-        text: "MOVENDO";
-        color: #f1f5ff;
-        font-size: 15px;
-        font-weight: 800;
-        letter-spacing: 4px;
+    Image {
+        y: parent.height * 0.105 - self.height / 2;
+        width: min(165px, parent.width * 0.45);
+        height: self.width * 69 / 330;
+        source: @image-url("movendo.svg");
+        image-fit: contain;
+        accessible-label: "Movendo";
     }
 
     if root.connected: Rectangle {
@@ -63,8 +66,8 @@ export component AppWindow inherits Window {
             horizontal-alignment: center;
             text: root.device-name;
             color: white;
-            font-size: 26px;
-            font-weight: 700;
+            font-family: "DM Serif Display";
+            font-size: 28px;
             overflow: elide;
         }
 
@@ -170,8 +173,8 @@ export component AppWindow inherits Window {
             width: 100%;
             text: root.status;
             wrap: word-wrap;
-            font-size: 22px;
-            font-weight: 600;
+            font-family: "DM Serif Display";
+            font-size: 24px;
             color: white;
             horizontal-alignment: center;
         }
