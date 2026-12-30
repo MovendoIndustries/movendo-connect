@@ -14,7 +14,7 @@ If the connection drops, the app looks only for the previous platform device ID 
 
 ## Android debug build
 
-Use Linux x86_64, stable Rust, Python 3, JDK 17, Android SDK Platform 35, Build Tools 35.0.0 and NDK r27d. Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` to the corresponding directories. Run from this directory.
+Use Linux x86_64, stable Rust, Python 3, JDK 17, Android SDK Platform 35, Build Tools 35.0.0 and NDK r30. Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` to the corresponding directories. Run from this directory.
 
 ```sh
 rustup target add aarch64-linux-android
