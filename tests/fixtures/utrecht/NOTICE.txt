@@ -1,0 +1,5 @@
+© OpenStreetMap contributors
+https://www.openstreetmap.org/copyright
+ODbL-1.0
+Source: https://www.openstreetmap.org/copyright
+Distribute the corresponding derived database under ODbL.

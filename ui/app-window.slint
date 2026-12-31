@@ -1,20 +1,35 @@
 import "fonts/DMSans.ttf";
 import "fonts/DMSerifDisplay-Regular.ttf";
-import { ListView } from "std-widgets.slint";
+import { ListView, LineEdit } from "std-widgets.slint";
+
+export struct MapRow {
+    id: string,
+    label: string,
+    detail: string,
+    folder: bool,
+    selected: bool,
+    installed: bool,
+}
 
 component Action inherits Rectangle {
     in property <string> label;
+    in property <bool> secondary;
+    in property <bool> enabled: true;
     callback activated();
-    height: 54px;
-    border-radius: 16px;
-    background: touch.pressed ? #cadaef : #f4f8ff;
+    height: 52px;
+    border-radius: 14px;
+    background: !enabled ? #ffffff0a : touch.pressed ? #bad9ca : touch.has-hover ? #d3f5e7 : secondary ? #ffffff0d : #e7f7ef;
+    border-color: #ffffff20;
+    border-width: secondary ? 1px : 0px;
     accessible-role: button;
     accessible-label: label;
-    accessible-action-default => { root.activated(); }
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+
     Text {
         text: root.label;
-        color: #12223a;
-        font-size: 16px;
+        color: !root.enabled ? #8290a2 : root.secondary && !touch.has-hover && !touch.pressed ? #e7eef8 : #122b25;
+        font-size: 15px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -22,8 +37,16 @@ component Action inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.activated(); }
     }
+}
+
+component BodyText inherits Text {
+    color: #b8c9dc;
+    font-size: 14px;
+    wrap: word-wrap;
 }
 
 export component AppWindow inherits Window {
@@ -31,172 +54,457 @@ export component AppWindow inherits Window {
     default-font-family: "DM Sans";
     preferred-width: 390px;
     preferred-height: 800px;
-    background: @linear-gradient(165deg, #0b111c 5%, #1a2b47 65%, #30496c 100%);
-    in property <string> status: "Searching for devices…";
-    in property <string> device-name: "Movendo Energia 1";
-    in property <bool> connected;
-    in property <bool> can-scan;
-    in property <[string]> devices;
-    callback select(int);
+    min-width: 320px;
+    min-height: 640px;
+    background: @linear-gradient(165deg, #0b111c 5%, #1a2b47 70%, #243d50 100%);
+    in property <string> page: "pairing";
+    in property <string> heading: "Find your Energia";
+    in property <string> message: "Searching for nearby devices…";
+    in property <string> device-name;
+    in property <string> connection-label: "Not connected";
+    in property <bool> saved-device;
+    in property <bool> busy;
+    in property <bool> pairing;
+    in property <bool> pending;
+    in property <bool> can-install;
+    in property <[MapRow]> rows;
+    in property <string> trail: "World";
+    in property <string> free-space: "Connect to see Energia storage";
+    in property <string> selection-label: "Select regions to download";
+    in property <string> installed-label: "No installed maps";
+    in property <string> phase;
+    in property <string> map-name;
+    in property <string> progress-label;
+    in property <float> download-progress;
+    in property <float> transfer-progress;
+    in-out property <string> catalog-url;
+    in property <bool> simulation;
+    callback action(string);
+    callback choose(string);
 
-    Image {
-        y: parent.height * 0.105 - self.height / 2;
-        width: min(165px, parent.width * 0.45);
-        height: self.width * 69 / 330;
-        source: @image-url("movendo.svg");
-        image-fit: contain;
-        accessible-label: "Movendo";
-    }
+    changed page => { scroll.content-y = 0px; }
 
-    if root.connected: Rectangle {
-        width: 100%;
-        height: parent.height * 0.76;
-        y: parent.height * 0.14;
-        Image {
-            y: parent.height * 5%;
-            width: min(parent.width * 0.6, 250px);
-            height: 58%;
-            image-fit: contain;
-            source: @image-url("energia.svg");
-        }
+    scroll := Flickable {
+        content-width: self.width;
+        content-height: max(self.height, content.min-height);
 
-        Text {
-            y: parent.height * 69%;
-            width: parent.width - 32px;
-            horizontal-alignment: center;
-            text: root.device-name;
-            color: white;
-            font-family: "DM Serif Display";
-            font-size: 28px;
-            overflow: elide;
-        }
+        content := VerticalLayout {
+            width: scroll.width;
+            height: scroll.content-height;
+            padding: 24px;
+            padding-top: 28px;
+            spacing: 16px;
 
-        HorizontalLayout {
-            y: parent.height * 81%;
-            width: 212px;
-            height: 20px;
-            spacing: 8px;
-            Rectangle {
-                width: 9px;
-                Rectangle {
-                    width: 9px;
-                    height: 9px;
-                    border-radius: 5px;
-                    background: #71edbd;
-                }
-            }
+            HorizontalLayout {
+                height: 32px;
 
-            Text {
-                text: root.status;
-                color: #bff9e4;
-                font-size: 15px;
-            }
-
-            Rectangle {
-                width: 1px;
-                Rectangle {
-                    width: 1px;
-                    height: 16px;
-                    background: #7488a5;
-                }
-            }
-
-            Rectangle {
-                width: 26px;
-                Rectangle {
-                    width: 26px;
-                    height: 14px;
-                    border-radius: 4px;
-                    border-color: #b6c8df;
-                    border-width: 1px;
-                    Rectangle {
-                        x: 3px;
-                        width: 17px;
-                        height: 8px;
-                        border-radius: 2px;
-                        background: #71edbd;
-                    }
-
-                    Rectangle {
-                        x: 27px;
-                        width: 2px;
-                        height: 6px;
-                        background: #b6c8df;
-                    }
-                }
-            }
-
-            Text {
-                text: "85%";
-                color: white;
-                font-size: 15px;
-                horizontal-alignment: right;
-            }
-        }
-    }
-
-    if !root.connected: Rectangle {
-        width: min(parent.width - 48px, 400px);
-        height: parent.height * 0.72;
-        y: parent.height * 0.17;
-        if root.devices.length == 0: Rectangle {
-            width: min(220px, parent.height * 0.48);
-            height: self.width;
-            y: parent.height * 0.08;
-            border-radius: self.width / 2;
-            border-color: #ffffff20;
-            border-width: 1px;
-            background: #ffffff04;
-            Rectangle {
-                width: parent.width * 0.72;
-                height: self.width;
-                border-radius: self.width / 2;
-                background: #ffffff08;
-                border-color: #ffffff30;
-                border-width: 1px;
-            }
-
-            Rectangle {
-                width: parent.width * 0.45;
-                height: self.width;
-                border-radius: self.width / 2;
-                background: #3574e6;
                 Image {
-                    width: 50%;
-                    height: 50%;
-                    source: @image-url("bluetooth.svg");
+                    width: 133px;
+                    source: @image-url("movendo.svg");
+                    image-fit: contain;
+                    accessible-label: "Movendo";
                 }
-            }
-        }
-        Text {
-            y: root.devices.length == 0 ? parent.height * 0.6 : 0px;
-            width: 100%;
-            text: root.status;
-            wrap: word-wrap;
-            font-family: "DM Serif Display";
-            font-size: 24px;
-            color: white;
-            horizontal-alignment: center;
-        }
 
-        if root.devices.length > 0: ListView {
-            width: 100%;
-            height: 65%;
-            y: parent.height * 15%;
-            for item[i] in root.devices: Rectangle {
-                height: 66px;
-                Action {
-                    width: 100%;
-                    label: item;
-                    activated => { root.select(i); }
+                Rectangle { }
+
+                if root.page != "pairing" && root.page != "transfer": Action {
+                    width: 96px;
+                    height: 36px;
+                    secondary: true;
+                    label: root.page == "home" ? "Settings" : "Back";
+                    enabled: !root.busy;
+                    activated => { root.action(root.page == "home" ? "settings" : "back"); }
                 }
             }
-        }
-        if root.can-scan: Action {
-            width: 100%;
-            y: parent.height - self.height;
-            label: "Scan again";
-            activated => { root.select(-1); }
+
+            if root.simulation: Text {
+                text: "SIMULATION · no phone or Bluetooth hardware";
+                color: #f4ce87;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.heading;
+                color: #f5f7fc;
+                font-family: "DM Serif Display";
+                font-size: 30px;
+                wrap: word-wrap;
+            }
+
+            if root.message != "": Rectangle {
+                min-height: note.preferred-height + 24px;
+                border-radius: 12px;
+                background: #ffffff08;
+
+                HorizontalLayout {
+                    padding: 12px;
+
+                    note := BodyText {
+                        text: root.message;
+                    }
+                }
+            }
+
+            if root.page == "pairing": VerticalLayout {
+                spacing: 12px;
+                if root.rows.length == 0: Image {
+                    source: @image-url("bluetooth.svg");
+                    height: 88px;
+                    image-fit: contain;
+                }
+                ListView {
+                    min-height: 168px;
+                    for row in root.rows: Rectangle {
+                        height: 84px;
+
+                        VerticalLayout {
+                            spacing: 4px;
+
+                            Action {
+                                label: row.label;
+                                enabled: !root.busy;
+                                activated => { root.choose(row.id); }
+                            }
+
+                            BodyText {
+                                text: row.detail;
+                                font-size: 12px;
+                            }
+                        }
+                    }
+                }
+
+                BodyText {
+                    text: "Select your device, then check that the same six-digit number appears on your phone and Energia. Confirm on both.";
+                }
+
+                Action {
+                    label: "Scan again";
+                    secondary: true;
+                    enabled: !root.busy;
+                    activated => { root.action("scan"); }
+                }
+
+                if root.saved-device: Action {
+                    label: "Keep current device";
+                    secondary: true;
+                    enabled: !root.busy;
+                    activated => { root.action("cancel-pair"); }
+                }
+            }
+
+            if root.page == "home" || root.page == "welcome": VerticalLayout {
+                spacing: 16px;
+
+                Image {
+                    source: @image-url("energia.svg");
+                    image-fit: contain;
+                    min-height: 150px;
+                    vertical-stretch: 1;
+                }
+
+                Text {
+                    text: root.device-name;
+                    color: white;
+                    font-size: 21px;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.connection-label;
+                    color: #93e4c3;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+
+                if root.page == "welcome": BodyText {
+                    text: "Bring your maps along. Choose regions now and ride without your phone. You can always add more in Settings.";
+                }
+                if root.page == "home": BodyText {
+                    text: root.installed-label;
+                }
+                Action {
+                    label: root.pending ? "Resume offline map" : "Choose offline maps";
+                    enabled: !root.busy;
+                    activated => { root.action(root.pending ? "resume" : "maps"); }
+                }
+
+                if root.page == "welcome": Action {
+                    label: "Skip for now";
+                    secondary: true;
+                    activated => { root.action("skip"); }
+                }
+            }
+
+            if root.page == "settings": VerticalLayout {
+                spacing: 16px;
+
+                BodyText {
+                    text: "DEFAULT DEVICE";
+                    font-size: 11px;
+                    color: #8ad8b9;
+                }
+
+                Text {
+                    text: root.device-name == "" ? "No paired Energia" : root.device-name;
+                    color: white;
+                    font-size: 20px;
+                    wrap: word-wrap;
+                }
+
+                BodyText {
+                    text: root.connection-label;
+                }
+
+                Action {
+                    label: "Reconnect default";
+                    secondary: true;
+                    enabled: !root.busy && root.saved-device;
+                    activated => { root.action("reconnect"); }
+                }
+
+                Action {
+                    label: "Pair another device";
+                    secondary: true;
+                    enabled: !root.busy;
+                    activated => { root.action("pair-another"); }
+                }
+
+                BodyText {
+                    text: "Your default changes only after the new device confirms pairing. Unfinished maps stay with their original device.";
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #ffffff18;
+                }
+
+                Action {
+                    label: "Offline maps";
+                    enabled: !root.busy;
+                    activated => { root.action("maps"); }
+                }
+
+                if root.pending: Action {
+                    label: "Resume unfinished map";
+                    secondary: true;
+                    enabled: !root.busy;
+                    activated => { root.action("resume"); }
+                }
+                Rectangle { }
+
+                BodyText {
+                    text: "Map data © OpenStreetMap contributors\nODbL 1.0 · openstreetmap.org/copyright\nMap display only. No route calculation.";
+                    font-size: 12px;
+                }
+            }
+
+            if root.page == "maps": VerticalLayout {
+                spacing: 12px;
+
+                BodyText {
+                    text: root.free-space;
+                    color: #93e4c3;
+                }
+
+                if root.rows.length == 0: VerticalLayout {
+                    spacing: 8px;
+
+                    BodyText {
+                        text: "MOVENDO MAP CATALOG";
+                        font-size: 11px;
+                    }
+
+                    LineEdit {
+                        text <=> root.catalog-url;
+                        placeholder-text: "https://…/catalog.json";
+                        enabled: !root.busy;
+                    }
+
+                    Action {
+                        label: "Load catalog";
+                        secondary: true;
+                        enabled: !root.busy;
+                        activated => { root.action("catalog:" + root.catalog-url); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 34px;
+
+                    Action {
+                        label: "↑";
+                        width: 44px;
+                        height: 34px;
+                        secondary: true;
+                        enabled: !root.busy;
+                        activated => { root.action("up"); }
+                    }
+
+                    BodyText {
+                        text: root.trail;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                ListView {
+                    min-height: 172px;
+                    for row in root.rows: Rectangle {
+                        height: 86px;
+
+                        Rectangle {
+                            height: parent.height - 8px;
+                            border-radius: 14px;
+                            background: row.selected ? #71edbd20 : #ffffff09;
+                            border-width: 1px;
+                            border-color: row.selected ? #71edbd80 : #ffffff10;
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: row.label;
+                                        color: white;
+                                        font-size: 17px;
+                                        overflow: elide;
+                                    }
+
+                                    BodyText {
+                                        text: row.detail;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Text {
+                                    width: 28px;
+                                    text: row.folder ? "›" : row.selected ? "✓" : row.installed ? "✓" : "+";
+                                    color: #93e4c3;
+                                    font-size: 26px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            TouchArea {
+                                enabled: !root.busy;
+                                mouse-cursor: pointer;
+                                clicked => { root.choose(row.id); }
+                            }
+
+                            accessible-role: button;
+                            accessible-label: row.label + ", " + row.detail;
+                            accessible-action-default => { if !root.busy { root.choose(row.id); } }
+                        }
+                    }
+                }
+
+                BodyText {
+                    text: root.selection-label;
+                }
+
+                Action {
+                    label: "Download selected regions";
+                    enabled: root.can-install && !root.busy;
+                    activated => { root.action("install"); }
+                }
+
+                if root.pending: Action {
+                    label: "Resume unfinished map";
+                    secondary: true;
+                    enabled: !root.busy;
+                    activated => { root.action("resume"); }
+                }
+                BodyText {
+                    text: "© OpenStreetMap contributors · ODbL 1.0";
+                    font-size: 11px;
+                }
+            }
+
+            if root.page == "transfer": VerticalLayout {
+                spacing: 12px;
+
+                BodyText {
+                    text: root.device-name + "\n" + root.map-name;
+                    color: #93e4c3;
+                }
+
+                Rectangle { }
+
+                Text {
+                    text: "1   Download to phone";
+                    color: white;
+                    font-size: 18px;
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #ffffff18;
+
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.download-progress;
+                        border-radius: 3px;
+                        background: #93e4c3;
+                    }
+                }
+
+                Text {
+                    text: "2   Transfer to Energia";
+                    color: white;
+                    font-size: 18px;
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #ffffff18;
+
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.transfer-progress;
+                        border-radius: 3px;
+                        background: #93e4c3;
+                    }
+                }
+
+                Text {
+                    text: root.phase;
+                    color: white;
+                    font-size: 18px;
+                    wrap: word-wrap;
+                }
+
+                BodyText {
+                    text: root.progress-label;
+                }
+
+                BodyText {
+                    text: "Keep Connect open and Energia nearby. Pausing preserves progress. A map becomes available only after Energia checks the complete package.";
+                }
+
+                Rectangle { }
+
+                Action {
+                    label: root.busy ? "Pause" : root.pending ? "Resume" : "Back to maps";
+                    activated => { root.action(root.busy ? "pause" : root.pending ? "resume" : "maps"); }
+                }
+
+                if root.pending: Action {
+                    label: "Cancel this transfer";
+                    secondary: true;
+                    activated => { root.action("cancel-transfer"); }
+                }
+                if !root.busy: Action {
+                    label: "Settings";
+                    secondary: true;
+                    activated => { root.action("settings"); }
+                }
+            }
         }
     }
 }

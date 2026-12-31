@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Movendo synthetic fixture; not for navigation">
+ <node id="1" lat="52.085" lon="5.105"/><node id="2" lat="52.09" lon="5.119"/>
+ <node id="3" lat="52.092" lon="5.128"/><node id="4" lat="52.096" lon="5.145"/>
+ <node id="5" lat="52.08" lon="5.116"/><node id="6" lat="52.1" lon="5.116"/>
+ <node id="7" lat="52.083" lon="5.126"/><node id="8" lat="52.083" lon="5.13"/>
+ <node id="9" lat="52.099" lon="5.13"/><node id="10" lat="52.099" lon="5.126"/>
+ <node id="11" lat="52.088" lon="5.108"/><node id="12" lat="52.088" lon="5.114"/>
+ <node id="13" lat="52.094" lon="5.114"/><node id="14" lat="52.094" lon="5.108"/>
+ <node id="15" lat="52.091" lon="5.118"><tag k="rcn_ref" v="42"/></node>
+ <node id="16" lat="52.089" lon="5.12"><tag k="amenity" v="bicycle_repair_station"/></node>
+ <node id="17" lat="52.093" lon="5.135"><tag k="rcn_ref" v="67"/></node>
+ <way id="100"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><tag k="highway" v="cycleway"/></way>
+ <way id="101"><nd ref="5"/><nd ref="6"/><tag k="highway" v="residential"/><tag k="surface" v="gravel"/></way>
+ <way id="102"><nd ref="7"/><nd ref="8"/><nd ref="9"/><nd ref="10"/><nd ref="7"/><tag k="natural" v="water"/></way>
+ <way id="103"><nd ref="11"/><nd ref="12"/><nd ref="13"/><nd ref="14"/><nd ref="11"/><tag k="leisure" v="park"/></way>
+ <relation id="200"><member type="way" ref="100" role=""/><tag k="type" v="route"/><tag k="route" v="bicycle"/></relation>
+</osm>
