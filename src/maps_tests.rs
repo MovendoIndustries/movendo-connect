@@ -256,7 +256,24 @@ impl Drop for Host {
     }
 }
 
+#[test]
+fn negotiated_frame_limits() {
+    for (mtu, size) in [(0, 20), (23, 20), (185, 182), (247, 244), (517, 512)] {
+        assert_eq!(frame_size(mtu), size);
+    }
+}
+
 struct FirmwareLink {
+    strict: bool,
+    bad_pin: bool,
+    window_enabled: bool,
+    window_frames: Cell<usize>,
+    drop_frame: Option<usize>,
+    mtu: u16,
+    frames: Cell<usize>,
+    checkpoints: Cell<usize>,
+    legacy: bool,
+    inject_bad_offset: Cell<bool>,
     host: RefCell<Host>,
     fail_after: Cell<Option<u64>>,
     peer: RefCell<String>,
@@ -265,15 +282,30 @@ struct FirmwareLink {
 
 impl FirmwareLink {
     fn new(root: &Path) -> Self {
-        let mut process = Command::new(
+        Self::with_wifi(root, None)
+    }
+
+    fn with_wifi(root: &Path, ip: Option<&str>) -> Self {
+        Self::configured(root, ip, false)
+    }
+
+    fn configured(root: &Path, ip: Option<&str>, strict: bool) -> Self {
+        let mut cmd = Command::new(
             std::env::var_os("MOVENDO_RECEIVER")
                 .expect("Set MOVENDO_RECEIVER to firmware map-receiver binary"),
-        )
-        .arg(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        );
+        cmd.env_remove("MOVENDO_WIFI_ADDR")
+            .env_remove("MOVENDO_WIFI_PORT")
+            .env("MOVENDO_WIFI_ONLY", if strict { "1" } else { "0" });
+        if let Some(ip) = ip {
+            cmd.env("MOVENDO_WIFI_ADDR", ip);
+        }
+        let mut process = cmd
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let input = process.stdin.take().unwrap();
         let output = BufReader::new(process.stdout.take().unwrap());
         Self {
@@ -283,6 +315,16 @@ impl FirmwareLink {
                 output,
                 last: serde_json::Value::Null,
             }),
+            strict: false,
+            bad_pin: false,
+            window_enabled: false,
+            window_frames: Cell::new(0),
+            drop_frame: None,
+            mtu: 23,
+            frames: Cell::new(0),
+            checkpoints: Cell::new(0),
+            legacy: false,
+            inject_bad_offset: Cell::new(false),
             fail_after: Cell::new(None),
             peer: RefCell::new("phone-a".into()),
             authorized: Cell::new(true),
@@ -306,13 +348,41 @@ impl FirmwareLink {
 }
 
 impl Link for FirmwareLink {
+    fn wifi_only(&self) -> bool {
+        self.strict
+    }
+    fn supports_window(&self) -> bool {
+        self.window_enabled
+    }
+    async fn window_data(&self, b: &[u8]) -> Result<()> {
+        assert!(self.window_enabled);
+        assert!((5..=frame_size(self.mtu)).contains(&b.len()));
+        let index = self.window_frames.get() + 1;
+        self.window_frames.set(index);
+        if self.drop_frame != Some(index) {
+            self.exchange(json!({"data":b,"window":true,"defer":true}))?;
+        }
+        Ok(())
+    }
+
+    fn mtu(&self) -> u16 {
+        self.mtu
+    }
     async fn control(&self, b: &[u8]) -> Result<()> {
-        assert!(b.len() <= 20);
+        assert!(b.len() <= frame_size(self.mtu));
         self.exchange(json!({"control":std::str::from_utf8(b).unwrap()}))
     }
     async fn data(&self, b: &[u8]) -> Result<()> {
-        assert!((5..=20).contains(&b.len()));
-        self.exchange(json!({"data":b}))?;
+        assert!((5..=frame_size(self.mtu)).contains(&b.len()));
+        self.frames.set(self.frames.get() + 1);
+        let mut frame = b.to_vec();
+        if self.inject_bad_offset.replace(false) {
+            frame[0] ^= 1;
+        }
+        self.exchange(json!({"data":frame}))?;
+        if !self.legacy && !self.host.borrow().last["error"].is_null() {
+            return Err("GATT failure".into());
+        }
         if self
             .fail_after
             .get()
@@ -324,7 +394,18 @@ impl Link for FirmwareLink {
         Ok(())
     }
     async fn status(&self) -> Result<Status> {
-        Status::parse(&serde_json::to_vec(&self.host.borrow().last).unwrap())
+        self.exchange(json!({"status":true}))?;
+        let mut value = self.host.borrow().last.clone();
+        if self.bad_pin && value["endpoint"].is_object() {
+            value["endpoint"]["sha256"] = json!("0".repeat(64));
+        }
+        if self.legacy {
+            value.as_object_mut().unwrap().remove("data_ack");
+        }
+        if value["state"] == "receiving" && value["offset"] != 0 {
+            self.checkpoints.set(self.checkpoints.get() + 1);
+        }
+        Status::parse(&serde_json::to_vec(&value).unwrap())
     }
 }
 
@@ -475,4 +556,330 @@ async fn actual_firmware_low_storage_preserves_installed_map() {
     println!(
         "Actual firmware on a 512KiB tmpfs: no_space surfaced to app; existing Utrecht West stayed installed; no new staged transfer."
     );
+}
+
+#[tokio::test]
+#[ignore = "Requires MOVENDO_RECEIVER built from the firmware repository"]
+async fn actual_firmware_negotiated_frames_and_checkpoints() {
+    let c = fixture();
+    let west = &c.regions[3];
+    let p = west.package.as_ref().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/utrecht/nl-utrecht-west-fixture-1.mvmap");
+    for (mtu, legacy) in [(517, false), (247, false), (23, true)] {
+        let root = scratch(&format!("frame-{mtu}"));
+        let mut link = FirmwareLink::new(&root);
+        link.mtu = mtu;
+        link.legacy = legacy;
+        let device = command(&link, json!({"op":"status"}))
+            .await
+            .unwrap()
+            .device_id;
+        let stop = AtomicU8::new(0);
+        link.inject_bad_offset.set(true);
+        let error = transfer(&link, &device, &west.id, p, &path, &stop, &|_| {})
+            .await
+            .unwrap_err();
+        assert!(error.contains("offset"), "{error}");
+        assert_eq!(link.frames.replace(0), 1);
+        transfer(&link, &device, &west.id, p, &path, &stop, &|_| {})
+            .await
+            .unwrap();
+        let frames = (p.size as usize).div_ceil(frame_size(mtu) - 4);
+        assert_eq!(link.frames.get(), frames);
+        assert_eq!(
+            link.checkpoints.get(),
+            if legacy { frames } else { frames.div_ceil(8) }
+        );
+        assert_eq!(
+            std::fs::read(root.join("installed/nl-utrecht-west.mvmap")).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires MOVENDO_RECEIVER built from the firmware repository"]
+async fn actual_firmware_windowed_transfer_and_gap_recovery() {
+    let c = fixture();
+    let west = &c.regions[3];
+    let p = west.package.as_ref().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/utrecht/nl-utrecht-west-fixture-1.mvmap");
+    // 23 frames at MTU 517. Exercise a full window and a short final window.
+    let count = (p.size as usize).div_ceil(508);
+    for lost in [None, Some(1), Some(7), Some(16), Some(count)] {
+        let root = scratch(&format!("window-{lost:?}"));
+        let mut link = FirmwareLink::new(&root);
+        link.mtu = 517;
+        link.window_enabled = true;
+        link.drop_frame = lost;
+        let device = command(&link, json!({"op":"status"}))
+            .await
+            .unwrap()
+            .device_id;
+        let stop = AtomicU8::new(0);
+        let progress = Cell::new(0);
+        transfer(&link, &device, &west.id, p, &path, &stop, &|update| {
+            assert!(update.done >= progress.replace(update.done));
+            if update.phase.contains("windowed") {
+                assert_eq!(
+                    update.done,
+                    link.host.borrow().last["offset"].as_u64().unwrap()
+                );
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(progress.get(), p.size);
+        if let Some(i) = lost {
+            let sent = if i <= 16 { 16 } else { count };
+            assert_eq!(link.window_frames.get(), sent + count - i + 1);
+            assert_eq!(link.frames.get(), 0);
+        } else {
+            assert_eq!(link.frames.get(), 0);
+            assert_eq!(link.window_frames.get(), count);
+            assert_eq!(link.checkpoints.get(), count.div_ceil(16));
+        }
+        assert_eq!(
+            std::fs::read(root.join("installed/nl-utrecht-west.mvmap")).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+    }
+}
+
+#[test]
+fn adaptive_limits_loss_and_slow_links() {
+    let mut w = Window::new(1000);
+    assert_eq!(w.size, 16);
+    for _ in 0..10 {
+        w.success(Duration::from_millis(400));
+    }
+    assert_eq!(w.size, 64);
+    w.success(Duration::from_secs(2));
+    assert_eq!(w.size, 48);
+    w.gap();
+    assert_eq!(w.size, 24);
+    w.gap();
+    w.gap();
+    w.success(Duration::ZERO);
+    assert_eq!(w.size, 0);
+    let mut old = Window::new(16);
+    old.gap();
+    assert_eq!(old.size, 0);
+}
+
+#[tokio::test]
+#[ignore = "Requires MOVENDO_RECEIVER built from the firmware repository"]
+async fn actual_firmware_tls_and_bluetooth_fallback() {
+    let c = fixture();
+    let west = &c.regions[3];
+    let p = west.package.as_ref().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/utrecht/nl-utrecht-west-fixture-1.mvmap");
+    for (ip, works) in [("127.0.0.1", true), ("192.0.2.1", false)] {
+        let root = scratch(&format!("wifi-{ip}"));
+        let mut link = FirmwareLink::with_wifi(&root, Some(ip));
+        link.mtu = 517;
+        link.window_enabled = true;
+        let device = command(&link, json!({"op":"status"}))
+            .await
+            .unwrap()
+            .device_id;
+        let wifi_bytes = Cell::new(0);
+        transfer(
+            &link,
+            &device,
+            &west.id,
+            p,
+            &path,
+            &AtomicU8::new(0),
+            &|progress| {
+                if progress.phase == "Transferring over Wi-Fi" {
+                    wifi_bytes.set(progress.done);
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(wifi_bytes.get(), if works { p.size } else { 0 });
+        assert_eq!(link.window_frames.get() == 0, works);
+        assert_eq!(
+            std::fs::read(root.join("installed/nl-utrecht-west.mvmap")).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires MOVENDO_RECEIVER built from the firmware repository"]
+async fn actual_firmware_wifi_bad_pin_falls_back() {
+    let root = scratch("wifi-wrong-pin");
+    let mut link = FirmwareLink::with_wifi(&root, Some("127.0.0.1"));
+    link.mtu = 517;
+    link.window_enabled = true;
+    link.bad_pin = true;
+    let device = command(&link, json!({"op":"status"}))
+        .await
+        .unwrap()
+        .device_id;
+    let c = fixture();
+    let west = &c.regions[3];
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/utrecht/nl-utrecht-west-fixture-1.mvmap");
+    transfer(
+        &link,
+        &device,
+        &west.id,
+        west.package.as_ref().unwrap(),
+        &path,
+        &AtomicU8::new(0),
+        &|progress| assert_ne!(progress.phase, "Transferring over Wi-Fi"),
+    )
+    .await
+    .unwrap();
+    assert!(link.window_frames.get() > 0);
+}
+
+#[tokio::test]
+#[ignore = "Requires MOVENDO_RECEIVER and MOVENDO_UTRECHT_DIR pointing at firmware/maps/utrecht-osm"]
+async fn full_utrecht_transport_comparison() {
+    let dir = PathBuf::from(std::env::var_os("MOVENDO_UTRECHT_DIR").unwrap());
+    let catalog = Catalog::parse(
+        &std::fs::read(dir.join("catalog.json")).unwrap(),
+        "https://maps.example.test/catalog.json",
+    )
+    .unwrap();
+    let region = catalog
+        .regions
+        .iter()
+        .find(|r| r.id == "nl-utrecht-centre")
+        .unwrap();
+    let p = region.package.as_ref().unwrap();
+    let path = dir.join(p.url.rsplit('/').next().unwrap());
+    for (lan, interrupt) in [(false, false), (true, false), (true, true)] {
+        let root = scratch(&format!("full-{lan}-{interrupt}"));
+        let mut link = FirmwareLink::with_wifi(&root, lan.then_some("127.0.0.1"));
+        link.mtu = 517;
+        link.window_enabled = true;
+        let device = command(&link, json!({"op":"status"}))
+            .await
+            .unwrap()
+            .device_id;
+        let blocks = Cell::new(0);
+        let switched = Cell::new(None);
+        let summary = transfer(
+            &link,
+            &device,
+            &region.id,
+            p,
+            &path,
+            &AtomicU8::new(0),
+            &|progress| {
+                if progress.phase == "Transferring over Wi-Fi" {
+                    blocks.set(blocks.get() + 1);
+                    if interrupt && blocks.get() == 3 {
+                        // Revoke the active LAN ticket while keeping BLE available.
+                        link.exchange(json!({"control":"{\"op\":\"status\"}\n"}))
+                            .unwrap();
+                    }
+                }
+                if progress.phase == "Switching to Bluetooth…" {
+                    switched.set(Some(progress.done));
+                }
+            },
+        )
+        .await
+        .unwrap();
+        if interrupt {
+            assert_eq!(blocks.get(), 3);
+            assert_eq!(switched.get(), Some(3 * 65536));
+            assert_eq!(
+                link.window_frames.get(),
+                (p.size as usize - 3 * 65536).div_ceil(508)
+            );
+            assert!(summary.starts_with("Wi-Fi + Bluetooth"));
+        } else if lan {
+            assert!(summary.starts_with("Wi-Fi ·"));
+            assert_eq!(blocks.get(), p.size.div_ceil(65536));
+            assert_eq!(link.window_frames.get(), 0);
+        } else {
+            assert_eq!(link.window_frames.get(), (p.size as usize).div_ceil(508));
+            assert!(link.checkpoints.get() < link.window_frames.get().div_ceil(16));
+        }
+        assert_eq!(
+            std::fs::read(root.join("installed/nl-utrecht-centre.mvmap")).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
+        println!(
+            "Verified {} bytes, {} TLS blocks, {} BLE frames, {} receiving status reads",
+            p.size,
+            blocks.get(),
+            link.window_frames.get(),
+            link.checkpoints.get()
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires MOVENDO_RECEIVER built from the firmware repository"]
+async fn actual_firmware_wifi_only_never_falls_back() {
+    let c = fixture();
+    let west = &c.regions[3];
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/utrecht/nl-utrecht-west-fixture-1.mvmap");
+    for (index, (app, fw, ip, pin)) in [
+        (true, false, None, false),
+        (false, true, None, false),
+        (true, false, Some("127.0.0.1"), true),
+        (false, true, Some("127.0.0.1"), true),
+        (true, true, Some("127.0.0.1"), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = scratch(&format!("wifi-only-{index}"));
+        let mut link = FirmwareLink::configured(&root, ip, fw);
+        link.strict = app;
+        link.bad_pin = pin;
+        link.window_enabled = true;
+        link.mtu = 517;
+        let device = command(&link, json!({"op":"status"}))
+            .await
+            .unwrap()
+            .device_id;
+        let result = transfer(
+            &link,
+            &device,
+            &west.id,
+            west.package.as_ref().unwrap(),
+            &path,
+            &AtomicU8::new(0),
+            &|_| {},
+        )
+        .await;
+        assert_eq!(link.frames.get() + link.window_frames.get(), 0);
+        if pin || ip.is_none() {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains(if pin {
+                    "fingerprint mismatch"
+                } else {
+                    "did not offer"
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                std::fs::metadata(root.join("staged.part")).unwrap().len(),
+                0
+            );
+        } else {
+            let summary = result.unwrap();
+            assert!(summary.contains("Wi-Fi") && summary.contains("KiB/s"));
+            assert_eq!(
+                std::fs::read(root.join("installed/nl-utrecht-west.mvmap")).unwrap(),
+                std::fs::read(&path).unwrap()
+            );
+        }
+    }
 }

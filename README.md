@@ -64,11 +64,12 @@ Select a development team and a unique bundle ID if needed, then run on an iPhon
 | Greeting | Write ASCII `MOVENDO/1` with response at offset zero |
 | Map control | `84a4c380-0a88-47ad-85a5-da02ce0b1c03` |
 | Map data | `84a4c380-0a88-47ad-85a5-da02ce0b1c04` |
+| Window data (optional) | `84a4c380-0a88-47ad-85a5-da02ce0b1c06` |
 | Map status | `84a4c380-0a88-47ad-85a5-da02ce0b1c05` |
 
 Map access requires OS-authenticated, encrypted pairing and local Energia confirmation, enforced by firmware. Connect requests protected status to invoke OS pairing. Existing unconfirmed OS bonds may need to be removed on the phone before pairing again. Standard OS dialogs own the number comparison; the app does not implement custom encryption or tokens.
 
-Connect sends compact JSON plus LF in sequential 20-byte write-with-response control fragments. Data frames contain a little-endian u32 offset and at most 16 package bytes, followed by a status read. This fits the baseline ATT MTU of 23. Normal OS long reads retrieve the bounded 512-byte status. `status`, indexed `list`, `begin`, `commit` and `cancel` follow the firmware's **Offline maps v1** contract. An interrupted transfer disconnects before retrying so an incomplete command cannot leak into the next one. Successful activation is checked against the installed list. This conservative framing prioritizes recovery and compatibility; physical throughput has not been measured.
+Connect sends compact JSON plus LF using writes with response. When Energia advertises a window in the begin status and Connect discovers the protected window characteristic, it starts with up to 16 frames and adapts to the receiver limit (at most 64). Connect reduces the window after a slow checkpoint or a gap and falls back to acknowledged writes after repeated loss. The transfer phase displays “(windowed)” while this mode is active. Older devices use acknowledged writes throughout. Each write fits the negotiated ATT MTU minus 3 bytes, capped at 512 bytes. The four-byte offset leaves 16 package bytes at MTU 23 or 508 at MTU 517. Android requests high connection priority during transfer, rechecks the observed interval and latency once after three seconds when available, and restores balanced priority afterwards. Connect checks status after each command, every eight individually acknowledged data frames and the final frame. Without the receiver’s optional `data_ack` flag it checks every frame. Resume uses the durable offset returned by `begin`. After commit, Connect verifies the installed identity against the device inventory.
 
 ## Verification
 
@@ -83,3 +84,17 @@ cargo test --locked --features simulation -- --include-ignored --nocapture
 The receiver test checks restart/resume from byte 3,072, wrong peer/device, unauthorized access, two byte-identical installed packages, corrupt replacement protection and cancellation/restart persistence. The low-space test preserves an installed West map while the East transfer reports `no_space`. The host injects peer authorization flags; this validates application behavior, not radio encryption.
 
 Android debug APK and arm64 iOS simulator builds were produced during development. Native Slint desktop states and iPhone SE simulator setup were rendered. **Physical Android, iPhone and Energia Bluetooth tests remain required:** denied permissions, disabled Bluetooth, zero/one/two advertisements, local number confirmation/rejection/timeout, encrypted long status reads, foreground link loss, app kill/relaunch, cancel/resume, another nearby device, low SD/phone space and measured throughput. Verify region-boundary rendering and restart without the phone in the firmware test suite and on Energia hardware.
+
+
+### Wi-Fi preferred with automatic Bluetooth fallback
+
+Connect checks the receiver’s Wi-Fi offer on every map install. Linux firmware automatically detects a private Wi-Fi IPv4 address and listens on TCP 47281 for a paired upload. Keep Bluetooth connected throughout. If no Wi-Fi endpoint is offered, map data goes directly over Bluetooth. If the endpoint is unreachable or a transfer breaks, Connect checks the durable offset and switches to Bluetooth without restarting the map. The final summary shows which transports carried data. The protected control exchange supplies the certificate fingerprint and authorizes one upload. Map bytes then travel in 64 KiB blocks. The phase reads “Transferring over Wi-Fi”. Connect uses a fresh Bluetooth begin to check the saved offset after the LAN attempt and resumes over Bluetooth if needed. Commit, checksum verification and inventory remain unchanged. The phone needs no additional setting.
+
+For the host comparison test, set `MOVENDO_RECEIVER` to the firmware map-receiver executable and `MOVENDO_UTRECHT_DIR` to the firmware maps/utrecht-osm directory. Run `cargo test --lib full_utrecht_transport_comparison -- --ignored --nocapture`. This verifies frame counts and file contents over simulated BLE, real loopback TLS and an interrupted TLS transfer that resumes over BLE.
+
+
+### Wi-Fi-only diagnostic APK
+
+Build with `MOVENDO_WIFI_ONLY=1 ./android/build.sh` to prevent Bluetooth payload fallback even with older firmware. A normal build also honors the firmware’s `wifi_only` status. Bluetooth still handles pairing, inventory, endpoint authorization, resume and activation. Strict transfers stop on missing Wi-Fi, failed TLS, or a short saved offset. Resume retries from the durable offset.
+
+Filter Android logcat for `[maps]` to follow endpoint negotiation, TCP connection, certificate verification, TLS, transport byte counts and installation. The last map’s result shows the transport and average KiB/s from the initial begin response through final payload confirmation, including connection setup. The log also shows Wi-Fi payload time excluding setup. The ticket is never logged.

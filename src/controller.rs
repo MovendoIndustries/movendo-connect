@@ -24,6 +24,19 @@ enum DeviceLink {
 }
 
 impl DeviceLink {
+    async fn transfer_priority(&self, active: bool) {
+        match self {
+            #[cfg(target_os = "android")]
+            Self::Bluetooth(c) => c.transfer_priority(active).await,
+            #[cfg(not(target_os = "android"))]
+            Self::Bluetooth(_) => {
+                let _ = active;
+            }
+            #[cfg(feature = "simulation")]
+            Self::Simulation(_) => (),
+        }
+    }
+
     fn device(&self) -> &Device {
         match self {
             Self::Bluetooth(c) => &c.device,
@@ -48,6 +61,38 @@ impl DeviceLink {
 }
 
 impl Link for DeviceLink {
+    async fn tune_connection(&self) {
+        match self {
+            Self::Bluetooth(c) => c.tune_connection().await,
+            #[cfg(feature = "simulation")]
+            Self::Simulation(_) => (),
+        }
+    }
+
+    fn supports_window(&self) -> bool {
+        match self {
+            Self::Bluetooth(c) => c.supports_window(),
+            #[cfg(feature = "simulation")]
+            Self::Simulation(_) => false,
+        }
+    }
+
+    async fn window_data(&self, b: &[u8]) -> Result<()> {
+        match self {
+            Self::Bluetooth(c) => c.window_data(b).await,
+            #[cfg(feature = "simulation")]
+            Self::Simulation(c) => c.window_data(b).await,
+        }
+    }
+
+    fn mtu(&self) -> u16 {
+        match self {
+            Self::Bluetooth(c) => c.mtu(),
+            #[cfg(feature = "simulation")]
+            Self::Simulation(c) => c.mtu(),
+        }
+    }
+
     async fn control(&self, b: &[u8]) -> Result<()> {
         match self {
             Self::Bluetooth(c) => c.control(b).await,
@@ -465,6 +510,7 @@ impl Controller {
         self.stop.store(0, Ordering::Relaxed);
         let mut queue: VecDeque<_> = queue.into();
         let result = async {
+            let mut last_summary = String::new();
             while let Some(pending) = queue.pop_front() {
                 self.settings.pending = Some(pending.clone());
                 self.settings.queued = queue.iter().cloned().collect();
@@ -518,8 +564,10 @@ impl Controller {
                     &show,
                 )
                 .await?;
-                maps::transfer(
-                    self.connection.as_ref().unwrap(),
+                let link = self.connection.as_ref().unwrap();
+                link.transfer_priority(true).await;
+                let result = maps::transfer(
+                    link,
                     &device.device_id,
                     &pending.region.id,
                     &pending.package,
@@ -527,7 +575,9 @@ impl Controller {
                     &self.stop,
                     &show,
                 )
-                .await?;
+                .await;
+                link.transfer_priority(false).await;
+                last_summary = result?;
                 self.settings.pending = queue.front().cloned();
                 self.settings.queued = queue.iter().skip(1).cloned().collect();
                 self.settings.save(&self.root)?;
@@ -536,14 +586,15 @@ impl Controller {
             self.refresh().await?;
             self.message =
                 "Your maps are installed on Energia and ready without your phone.".into();
-            let _ = self.ui.upgrade_in_event_loop(|ui| {
+            let _ = self.ui.upgrade_in_event_loop(move |ui| {
                 ui.set_phase("Ready to ride".into());
-                ui.set_progress_label("Energia verified and activated your maps.".into());
+                ui.set_progress_label(last_summary.into());
             });
             Ok::<(), String>(())
         }
         .await;
-        if result.is_err() {
+        if let Err(ref error) = result {
+            eprintln!("[maps] Transfer interrupted: {error}");
             // A failed control fragment or uncertain data ACK must not leak into
             // the next command. Disconnect drops partial framing on the receiver.
             if let Some(link) = self.connection.take() {

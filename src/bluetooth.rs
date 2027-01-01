@@ -15,6 +15,7 @@ use uuid::{Uuid, uuid};
 
 const SERVICE: Uuid = uuid!("84a4c380-0a88-47ad-85a5-da02ce0b1c01");
 const HELLO: Uuid = uuid!("84a4c380-0a88-47ad-85a5-da02ce0b1c02");
+const WINDOW_DATA: Uuid = uuid!("84a4c380-0a88-47ad-85a5-da02ce0b1c06");
 const CONTROL: Uuid = uuid!("84a4c380-0a88-47ad-85a5-da02ce0b1c03");
 const DATA: Uuid = uuid!("84a4c380-0a88-47ad-85a5-da02ce0b1c04");
 const STATUS: Uuid = uuid!("84a4c380-0a88-47ad-85a5-da02ce0b1c05");
@@ -30,6 +31,7 @@ pub struct Connection {
     peripheral: Peripheral,
     control: Characteristic,
     data: Characteristic,
+    window_data: Option<Characteristic>,
     status: Characteristic,
     pub device: Device,
 }
@@ -134,6 +136,10 @@ impl Connection {
                 peripheral: nearby.peripheral.clone(),
                 control: find(CONTROL)?,
                 data: find(DATA)?,
+                window_data: find(WINDOW_DATA).ok().filter(|c| {
+                    c.properties
+                        .contains(btleplug::api::CharPropFlags::WRITE_WITHOUT_RESPONSE)
+                }),
                 status: find(STATUS)?,
                 device: Device {
                     peer_id: nearby.peer_id.clone(),
@@ -165,6 +171,18 @@ impl Connection {
         result
     }
 
+    #[cfg(target_os = "android")]
+    pub async fn transfer_priority(&self, active: bool) {
+        use btleplug::api::ConnectionParameterPreset::{Balanced, ThroughputOptimized};
+        let preset = if active {
+            ThroughputOptimized
+        } else {
+            Balanced
+        };
+        // Android may decline the hint. The connection is still usable.
+        let _ = self.peripheral.request_connection_parameters(preset).await;
+    }
+
     pub async fn disconnect(&self) {
         let _ = timeout(Duration::from_secs(2), self.peripheral.disconnect()).await;
     }
@@ -178,6 +196,21 @@ impl Connection {
 }
 
 impl Link for Connection {
+    #[cfg(target_os = "android")]
+    async fn tune_connection(&self) {
+        // Check the actual link after Android has had time to apply our first
+        // request. Only retry once, and only on a slow or sleeping link.
+        if let Ok(Some(params)) = self.peripheral.connection_parameters().await
+            && (params.interval_us > 20_000 || params.latency > 0)
+        {
+            self.transfer_priority(true).await;
+        }
+    }
+
+    fn mtu(&self) -> u16 {
+        self.peripheral.mtu()
+    }
+
     async fn control(&self, bytes: &[u8]) -> Result<()> {
         timeout(
             Duration::from_secs(15),
@@ -187,6 +220,25 @@ impl Link for Connection {
         .await
         .map_err(|_| "Bluetooth write timed out; resume to recover")?
         .map_err(|e| format!("Bluetooth write failed: {e}"))
+    }
+
+    fn supports_window(&self) -> bool {
+        self.window_data.is_some()
+    }
+
+    async fn window_data(&self, bytes: &[u8]) -> Result<()> {
+        let c = self
+            .window_data
+            .as_ref()
+            .ok_or("Missing window data characteristic")?;
+        // Respect local stack backpressure. This completion is not a peer ACK.
+        timeout(
+            Duration::from_secs(15),
+            self.peripheral.write(c, bytes, WriteType::WithoutResponse),
+        )
+        .await
+        .map_err(|_| "Window write timed out; resume to recover")?
+        .map_err(|e| format!("Bluetooth window write failed: {e}"))
     }
 
     async fn data(&self, bytes: &[u8]) -> Result<()> {
