@@ -883,3 +883,58 @@ async fn actual_firmware_wifi_only_never_falls_back() {
         }
     }
 }
+
+#[test]
+fn offline_catalog_and_opaque_version_replacement() {
+    let root = scratch("catalog-cache");
+    std::fs::create_dir_all(&root).unwrap();
+    let url = "https://maps.test/catalog.json";
+    let c = fixture();
+    c.cache(&root, url).unwrap();
+    assert!(Catalog::cached(&root, "https://other.test/catalog.json").is_none());
+    let saved = Catalog::cached(&root, url).unwrap();
+    let r = &saved.regions[3];
+    let mut installed = Identity::new(&r.id, r.package.as_ref().unwrap());
+    assert!(saved.updates(&[installed.clone()]).is_empty());
+    installed.version = "future-rollback".into();
+    assert_eq!(saved.updates(&[installed])[0].0, r.id);
+    std::fs::write(Catalog::cache_path(&root, url), "broken").unwrap();
+    assert!(Catalog::cached(&root, url).is_none());
+}
+
+#[tokio::test]
+async fn catalog_to_verified_package_over_local_https() {
+    let root = scratch("release");
+    let origin = std::env::var_os("MOVENDO_TEST_ORIGIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/utrecht")
+        });
+    let json = std::fs::read(origin.join("catalog.json")).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let file = data["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|r| r["package"]["url"].as_str())
+        .unwrap();
+    let bytes = std::fs::read(origin.join(file)).unwrap();
+    let (client, url, server) = https_server(vec![
+        ("".into(), response("200 OK", json.len(), "", &json)),
+        ("".into(), response("200 OK", bytes.len(), "", &bytes)),
+    ]);
+    let catalog = Catalog::fetch(&client, &url.replace("map.mvmap", "catalog.json"))
+        .await
+        .unwrap();
+    let package = catalog
+        .regions
+        .iter()
+        .find_map(|r| r.package.as_ref())
+        .unwrap();
+    assert!(package.url.ends_with(file));
+    let path = download(&client, &root, package, &AtomicU8::new(0), &|_| {})
+        .await
+        .unwrap();
+    verify(&path, package).unwrap();
+    server.join().unwrap();
+}

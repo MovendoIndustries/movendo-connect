@@ -110,3 +110,23 @@ Linux Energia retains one missing rider tile location in RAM for up to 24 hours 
 **GPX route** accepts pasted GPX XML up to 4 MiB. Track segments and routes are separate, with linear interpolation between consecutive points, including sparse crossings. Matches mean intersection with catalogue bounds only. They cannot guarantee continuous road coverage. All matching happens locally. No position or track is appended to network requests or saved in settings. Downloads require selection and confirmation.
 
 In desktop simulation try **GPX route → Try sample route** for the [sparse crossing](tests/fixtures/sparse.gpx) and **Ride gap** for East. Set `MOVENDO_LOCATION="5.12 52.09 0"` (longitude latitude age-seconds), `MOVENDO_LOCATION=denied` or age 300 before launching to exercise location fallback.
+
+## Catalogue refresh and updates
+
+**Refresh** checks Energia inventory and reloads the configured HTTPS catalogue on demand. **Source** lets you change the endpoint in a regular build. If the initial fetch fails, the last validated catalogue for that exact URL can still be browsed. A failed refresh preserves the current list. Successful reloads clear selection. Paused downloads retain their original identities and URLs.
+
+**Updates** lists different package identities for installed regions. Versions are opaque, so a replacement can also be a rollback. Check the installed version and offered version before choosing **Install and replace selected maps**. The app never starts an update on its own.
+
+To reproduce the update screen, copy `tests/fixtures/simulated-energia.json` into an empty simulation data directory before launching. The simulated West installation is an older inventory record. Select it, install, and reopen Maps to verify that the update disappears.
+
+To exercise the real HTTPS download path against a staged Utrecht origin without changing trust settings:
+
+```sh
+MOVENDO_TEST_ORIGIN=/tmp/movendo-origin cargo test --locked --features simulation catalog_to_verified_package_over_local_https
+```
+
+The test serves the local catalogue and first package through a loopback TLS listener with a temporary test certificate. For the release workflow see firmware's docs/static-maps.md.
+
+| Nearby regions | GPX route | Recent coverage gap | Confirm a replacement |
+| --- | --- | --- | --- |
+| ![Near me](docs/near.png) | ![GPX matches](docs/gpx.png) | ![Ride gap](docs/gap.png) | ![Update selected](docs/update.png) |

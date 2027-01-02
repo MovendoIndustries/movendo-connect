@@ -35,7 +35,7 @@ pub struct Region {
     pub package: Option<Package>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Catalog {
     pub schema: u32,
     pub attribution: String,
@@ -82,6 +82,39 @@ pub fn client() -> Result<Client> {
 }
 
 impl Catalog {
+    fn cache_path(root: &Path, url: &str) -> std::path::PathBuf {
+        root.join(format!("catalog-{:x}.json", Sha256::digest(url.as_bytes())))
+    }
+
+    pub fn cache(&self, root: &Path, url: &str) -> Result<()> {
+        let path = Self::cache_path(root, url);
+        let tmp = path.with_extension("tmp");
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, bytes)
+            .and_then(|_| std::fs::rename(tmp, path))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn cached(root: &Path, url: &str) -> Option<Self> {
+        let path = Self::cache_path(root, url);
+        if path.metadata().ok()?.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        Self::parse(&std::fs::read(path).ok()?, url).ok()
+    }
+
+    pub fn updates(&self, installed: &[Identity]) -> crate::discovery::Matches {
+        self.regions
+            .iter()
+            .filter_map(|r| {
+                let p = r.package.as_ref()?;
+                let old = installed.iter().find(|i| i.region_id == r.id)?;
+                (*old != Identity::new(&r.id, p))
+                    .then(|| (r.id.clone(), format!("from {}", old.version)))
+            })
+            .collect()
+    }
+
     pub fn parse(bytes: &[u8], base: &str) -> Result<Self> {
         let base = https_url(base)?;
         let mut value: Self =

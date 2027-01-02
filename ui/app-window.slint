@@ -80,6 +80,9 @@ export component AppWindow inherits Window {
     in-out property <string> catalog-url;
     in property <bool> simulation;
     in property <bool> loaded;
+    in property <int> updates;
+    in property <bool> replacing;
+    private property <bool> edit-url;
     in property <bool> has-gap;
     private property <bool> route-open;
     private property <string> gpx;
@@ -356,7 +359,31 @@ export component AppWindow inherits Window {
                         activated => { root.action(root.simulation && root.gpx == "" ? "sample" : "gpx:" + root.gpx); root.gpx = ""; root.route-open = false; }
                     }
                 }
-                if !root.loaded: VerticalLayout {
+                if root.loaded: HorizontalLayout {
+                    spacing: 6px;
+
+                    Action {
+                        label: "Refresh";
+                        secondary: true;
+                        height: 36px;
+                        enabled: !root.busy;
+                        activated => { root.action("refresh"); }
+                    }
+
+                    if root.updates > 0: Action {
+                        label: "Updates (" + root.updates + ")";
+                        height: 36px;
+                        enabled: !root.busy;
+                        activated => { root.action("updates"); }
+                    }
+                    if !root.simulation: Action {
+                        label: "Source";
+                        secondary: true;
+                        height: 36px;
+                        activated => { root.edit-url = !root.edit-url; }
+                    }
+                }
+                if !root.loaded || root.edit-url: VerticalLayout {
                     spacing: 8px;
 
                     BodyText {
@@ -374,10 +401,11 @@ export component AppWindow inherits Window {
                         label: "Load catalog";
                         secondary: true;
                         enabled: !root.busy;
-                        activated => { root.action("catalog:" + root.catalog-url); }
+                        activated => { root.edit-url = false; root.action("catalog:" + root.catalog-url); }
                     }
                 }
                 HorizontalLayout {
+                    spacing: 10px;
                     height: 34px;
 
                     Action {
@@ -456,7 +484,7 @@ export component AppWindow inherits Window {
                 }
 
                 Action {
-                    label: "Download selected regions";
+                    label: root.replacing ? "Install and replace selected maps" : "Download selected regions";
                     enabled: root.can-install && !root.busy;
                     activated => { root.action("install"); }
                 }

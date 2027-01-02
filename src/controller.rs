@@ -189,7 +189,7 @@ impl Controller {
                     .package
                     .as_ref()
                     .is_some_and(|p| self.installed.contains(&Identity::new(&r.id, p)));
-                let detail = match &r.package {
+                let mut detail = match &r.package {
                     Some(p) => format!(
                         "{} · {}{}",
                         maps::size(p.size),
@@ -206,13 +206,14 @@ impl Controller {
                     ),
                     None => "Browse regions".into(),
                 };
+                if let Some((_, why)) = hint
+                    && !why.is_empty()
+                {
+                    detail = format!("{why} · {detail}");
+                }
                 rows.push(MapRow {
                     id: r.id.clone().into(),
-                    label: match hint {
-                        Some((_, why)) if !why.is_empty() => format!("{} · {why}", r.name),
-                        _ => r.name.clone(),
-                    }
-                    .into(),
+                    label: r.name.clone().into(),
                     detail: detail.into(),
                     folder: r.package.is_none(),
                     selected: self.selected.contains(&r.id),
@@ -223,7 +224,7 @@ impl Controller {
         if self.page == "maps"
             && let Some((title, hits)) = &self.results
         {
-            trail = title.into();
+            trail = (*title).into();
             let order: std::collections::HashMap<_, _> = hits
                 .iter()
                 .enumerate()
@@ -231,6 +232,14 @@ impl Controller {
                 .collect();
             rows.sort_by_key(|r| order.get(r.id.as_str()).copied());
         }
+        let updates = self
+            .catalog
+            .as_ref()
+            .map_or(0, |c| c.updates(&self.installed).len());
+        let replacing = self
+            .installed
+            .iter()
+            .any(|i| self.selected.contains(&i.region_id));
         let has_gap = self.gap.is_some();
         let loaded = self.catalog.is_some();
         let page = self.page;
@@ -278,6 +287,8 @@ impl Controller {
         };
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
             ui.set_page(page.into());
+            ui.set_updates(updates as i32);
+            ui.set_replacing(replacing);
             ui.set_has_gap(has_gap);
             ui.set_loaded(loaded);
             ui.set_heading(
@@ -386,10 +397,8 @@ impl Controller {
         {
             old.disconnect().await;
         }
-        self.installed.clear();
-        self.gap = None;
-        self.results = None;
-        self.free = None;
+        self.clear_inventory();
+        self.selected.clear();
         self.page = "welcome";
         self.message = "Pairing confirmed. This is now your default Energia.".into();
         self.refresh().await
@@ -414,10 +423,7 @@ impl Controller {
             return Ok(());
         }
         self.connection = None;
-        self.free = None;
-        self.installed.clear();
-        self.gap = None;
-        self.results = None;
+        self.clear_inventory();
         #[cfg(feature = "simulation")]
         if self.simulation {
             let link =
@@ -445,12 +451,32 @@ impl Controller {
         self.refresh().await
     }
 
+    fn clear_inventory(&mut self) {
+        self.free = None;
+        self.installed.clear();
+        self.gap = None;
+        self.results = None;
+    }
+
     async fn refresh(&mut self) -> Result<()> {
         let c = self
             .connection
             .as_ref()
             .ok_or("Reconnect your default Energia in Settings")?;
         let (free, installed, gap) = maps::inventory(c, &c.device().device_id).await?;
+        if gap != self.gap || installed != self.installed {
+            self.results = None;
+            if let Some(catalog) = &self.catalog {
+                for region in &catalog.regions {
+                    if self.selected.contains(&region.id)
+                        && let Some(p) = &region.package
+                        && installed.contains(&Identity::new(&region.id, p))
+                    {
+                        self.selected.remove(&region.id);
+                    }
+                }
+            }
+        }
         self.gap = gap;
         if gap.is_some() && self.page == "home" {
             self.message = "Recent gap in map coverage. Check Offline maps in Settings.".into();
@@ -464,14 +490,30 @@ impl Controller {
         self.busy = true;
         self.message = "Loading Movendo’s region catalog…".into();
         self.show();
-        let catalog = Catalog::fetch(&self.client, url).await?;
+        let catalog = match Catalog::fetch(&self.client, url).await {
+            Ok(c) => c,
+            Err(e) => {
+                if self.catalog.is_none()
+                    && url == self.settings.catalog_url
+                    && let Some(cache) = Catalog::cached(&self.root, url)
+                {
+                    self.catalog = Some(cache);
+                    self.message =
+                        "Offline · Showing saved catalog. Refresh before updating.".into();
+                    return Ok(());
+                }
+                return Err(e);
+            }
+        };
         self.settings.catalog_url = url.into();
         self.settings.save(&self.root)?;
+        let cached = catalog.cache(&self.root, url);
         self.results = None;
         self.catalog = Some(catalog);
         self.parent = None;
         self.selected.clear();
         self.message.clear();
+        cached?;
         Ok(())
     }
 
@@ -644,7 +686,7 @@ impl Controller {
             if let Some(link) = self.connection.take() {
                 link.disconnect().await;
             }
-            self.free = None;
+            self.clear_inventory();
             let paused = self.stop.load(Ordering::Relaxed) != 0;
             let _ = self.ui.upgrade_in_event_loop(move |ui| {
                 ui.set_phase(
@@ -762,6 +804,26 @@ impl Controller {
             }
             "reconnect" => self.reconnect().await?,
             "maps" => self.open_maps().await?,
+            "refresh" => {
+                if self.connection.is_some() {
+                    self.refresh().await?;
+                }
+                if self.simulation {
+                    self.message = "Simulation catalog checked".into();
+                } else {
+                    self.load_catalog(&self.settings.catalog_url.clone())
+                        .await?;
+                }
+            }
+            "updates" => {
+                let hits = self
+                    .catalog
+                    .as_ref()
+                    .ok_or("Load the map catalog first")?
+                    .updates(&self.installed);
+                self.message = "Select a replacement to install the catalog version.".into();
+                self.results = Some(("Updates", hits));
+            }
             "near" | "gap" | "sample" => {
                 self.find(action, None).await?;
             }
@@ -802,6 +864,12 @@ impl Controller {
                         .ok_or("Unknown map region")?;
                     if r.package.is_none() {
                         self.parent = Some(id.into());
+                    } else if r
+                        .package
+                        .as_ref()
+                        .is_some_and(|p| self.installed.contains(&Identity::new(id, p)))
+                    {
+                        self.message = "This version is already installed.".into();
                     } else if !self.selected.remove(id) {
                         self.selected.insert(id.into());
                     }
@@ -836,7 +904,9 @@ pub async fn run(ui: slint::Weak<AppWindow>, mut input: Receiver<String>, stop: 
             client: maps::client()?,
             connection: None,
             nearby: Vec::new(),
-            results:None,gap:None,catalog: None,
+            results: None,
+            gap: None,
+            catalog: None,
             parent: None,
             selected: HashSet::new(),
             installed: Vec::new(),
@@ -864,7 +934,8 @@ pub async fn run(ui: slint::Weak<AppWindow>, mut input: Receiver<String>, stop: 
                 _ = sleep(Duration::from_secs(3)) => {
                     if let Some(link) = &c.connection
                         && !link.is_connected().await {
-                        c.connection = None; c.free = None; c.installed.clear(); c.gap=None;c.results=None;
+                        c.connection = None;
+                        c.clear_inventory();
                         if let Err(e) = c.reconnect().await { c.message = e; }
                         c.busy = false; c.show();
                     }

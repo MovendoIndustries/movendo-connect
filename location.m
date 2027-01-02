@@ -1,3 +1,4 @@
+#import <dispatch/dispatch.h>
 #import <CoreLocation/CoreLocation.h>
 extern void movendo_fix(double,double,double);
 @interface MapLocation : NSObject <CLLocationManagerDelegate>

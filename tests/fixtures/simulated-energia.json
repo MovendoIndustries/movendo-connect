@@ -1,0 +1,11 @@
+{
+  "transfer": null,
+  "bytes": [],
+  "installed": [{
+    "region_id": "nl-utrecht-west",
+    "version": "fixture-0",
+    "size": 11633,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }],
+  "committed": false
+}

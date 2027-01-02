@@ -85,16 +85,35 @@ public final class Launcher extends Activity {
                 else fix(0,0,-1);
             }
         }
+        private android.os.CancellationSignal cancellation;
+
+        @SuppressWarnings("deprecation") // API 26–29 lack getCurrentLocation.
         private void locate() {
             manager = getSystemService(android.location.LocationManager.class);
             try {
-                manager.requestSingleUpdate(android.location.LocationManager.NETWORK_PROVIDER,this,null);
+                String provider = android.location.LocationManager.NETWORK_PROVIDER;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.os.CancellationSignal signal = new android.os.CancellationSignal();
+                    cancellation = signal;
+                    manager.getCurrentLocation(provider, signal, getMainExecutor(), point -> {
+                        if (signal.isCanceled()) return;
+                        if (point == null) timeout.run();
+                        else onLocationChanged(point);
+                    });
+                } else {
+                    manager.requestSingleUpdate(provider, this, null);
+                }
                 handler.postDelayed(timeout,15000);
             } catch (RuntimeException unavailable) { timeout.run(); }
         }
         private void stopLocation() {
             handler.removeCallbacks(timeout);
-            if (manager!=null) manager.removeUpdates(this);
+            if (cancellation != null) {
+                cancellation.cancel();
+                cancellation = null;
+            } else if (manager != null) {
+                manager.removeUpdates(this);
+            }
             manager=null;
         }
         public void onLocationChanged(android.location.Location p) {
