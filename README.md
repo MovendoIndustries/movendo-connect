@@ -98,3 +98,15 @@ For the host comparison test, set `MOVENDO_RECEIVER` to the firmware map-receive
 Build with `MOVENDO_WIFI_ONLY=1 ./android/build.sh` to prevent Bluetooth payload fallback even with older firmware. A normal build also honors the firmware’s `wifi_only` status. Bluetooth still handles pairing, inventory, endpoint authorization, resume and activation. Strict transfers stop on missing Wi-Fi, failed TLS, or a short saved offset. Resume retries from the durable offset.
 
 Filter Android logcat for `[maps]` to follow endpoint negotiation, TCP connection, certificate verification, TLS, transport byte counts and installation. The last map’s result shows the transport and average KiB/s from the initial begin response through final payload confirmation, including connection setup. The log also shows Wi-Fi payload time excluding setup. The ticket is never logged.
+
+### Optional recent coverage hint
+
+Linux Energia retains one missing rider tile location in RAM for up to 24 hours or until restart. Only locally confirmed, authenticated paired phones may read it. On a successful terminal list page with `installed:null`, protected BLE status may include `gap_e2:[512,5209]` (longitude then latitude rounded to hundredths of a degree). No timestamp, trail or device log is transmitted. Older peers omit or ignore this field. Connect treats it as approximate, clears it on disconnect and compares it against regions locally. It never initiates a download.
+
+## Find maps
+
+**Near me** requests a foreground fix on demand (Android approximate network location, iOS When In Use). Denied, unavailable and older-than-two-minute fixes leave browsing available. No background permission is needed. Results include containing regions first and nearby bounds within roughly 100 km using local planar distances. **Ride gap** uses the last protected inventory hint, which may be offset by rounding.
+
+**GPX route** accepts pasted GPX XML up to 4 MiB. Track segments and routes are separate, with linear interpolation between consecutive points, including sparse crossings. Matches mean intersection with catalogue bounds only. They cannot guarantee continuous road coverage. All matching happens locally. No position or track is appended to network requests or saved in settings. Downloads require selection and confirmation.
+
+In desktop simulation try **GPX route → Try sample route** for the [sparse crossing](tests/fixtures/sparse.gpx) and **Ride gap** for East. Set `MOVENDO_LOCATION="5.12 52.09 0"` (longitude latitude age-seconds), `MOVENDO_LOCATION=denied` or age 300 before launching to exercise location fallback.

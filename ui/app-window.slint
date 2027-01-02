@@ -1,6 +1,6 @@
 import "fonts/DMSans.ttf";
 import "fonts/DMSerifDisplay-Regular.ttf";
-import { ListView, LineEdit } from "std-widgets.slint";
+import { ListView, LineEdit, TextEdit } from "std-widgets.slint";
 
 export struct MapRow {
     id: string,
@@ -79,6 +79,10 @@ export component AppWindow inherits Window {
     in property <float> transfer-progress;
     in-out property <string> catalog-url;
     in property <bool> simulation;
+    in property <bool> loaded;
+    in property <bool> has-gap;
+    private property <bool> route-open;
+    private property <string> gpx;
     callback action(string);
     callback choose(string);
 
@@ -307,7 +311,52 @@ export component AppWindow inherits Window {
                     color: #93e4c3;
                 }
 
-                if root.rows.length == 0: VerticalLayout {
+                if root.loaded: HorizontalLayout {
+                    spacing: 6px;
+
+                    Action {
+                        label: "Near me";
+                        height: 40px;
+                        secondary: true;
+                        enabled: !root.busy;
+                        activated => { root.action("near"); }
+                    }
+
+                    Action {
+                        label: "GPX route";
+                        height: 40px;
+                        secondary: true;
+                        enabled: !root.busy;
+                        activated => { root.route-open = !root.route-open; }
+                    }
+
+                    if root.has-gap: Action {
+                        label: "Ride gap";
+                        height: 40px;
+                        secondary: true;
+                        enabled: !root.busy;
+                        activated => { root.action("gap"); }
+                    }
+                }
+                if root.route-open && root.loaded: VerticalLayout {
+                    spacing: 6px;
+
+                    BodyText {
+                        text: "Paste GPX here. Your route stays on this phone.";
+                    }
+
+                    TextEdit {
+                        text <=> root.gpx;
+                        height: 80px;
+                    }
+
+                    Action {
+                        label: root.simulation && root.gpx == "" ? "Try sample route" : "Check route";
+                        enabled: !root.busy;
+                        activated => { root.action(root.simulation && root.gpx == "" ? "sample" : "gpx:" + root.gpx); root.gpx = ""; root.route-open = false; }
+                    }
+                }
+                if !root.loaded: VerticalLayout {
                     spacing: 8px;
 
                     BodyText {

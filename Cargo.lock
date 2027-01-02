@@ -2891,11 +2891,13 @@ name = "movendo-connect"
 version = "0.1.0"
 dependencies = [
  "btleplug",
+ "cc",
  "dirs",
  "futures",
  "jni 0.22.5",
  "rcgen",
  "reqwest",
+ "roxmltree",
  "rustls",
  "serde",
  "serde_json",

@@ -6,6 +6,7 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+roxmltree = "0.21"
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
 btleplug = "=0.13.7"
 futures = "0.3"
@@ -22,6 +23,7 @@ dirs = "6"
 simulation = []
 
 [build-dependencies]
+cc = "1"
 slint-build = "1.19.0"
 
 [profile.release]

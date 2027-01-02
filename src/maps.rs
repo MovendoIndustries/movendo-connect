@@ -366,6 +366,7 @@ impl Identity {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Status {
+    pub gap_e2: Option<[i32; 2]>,
     pub schema: u32,
     pub device_id: String,
     pub free_bytes: u64,
@@ -487,7 +488,10 @@ pub async fn command(link: &impl Link, value: serde_json::Value) -> Result<Statu
     Ok(status)
 }
 
-pub async fn inventory(link: &impl Link, expected: &str) -> Result<(u64, Vec<Identity>)> {
+pub async fn inventory(
+    link: &impl Link,
+    expected: &str,
+) -> Result<(u64, Vec<Identity>, Option<[i32; 2]>)> {
     let status = command(link, json!({"op":"status"})).await?;
     status.check_device(expected)?;
     let mut installed = Vec::new();
@@ -496,7 +500,7 @@ pub async fn inventory(link: &impl Link, expected: &str) -> Result<(u64, Vec<Ide
         s.check_device(expected)?;
         match s.installed {
             Some(map) => installed.push(map),
-            None => return Ok((status.free_bytes, installed)),
+            None => return Ok((status.free_bytes, installed, s.gap_e2)),
         }
     }
     Err("Too many installed maps".into())
@@ -732,7 +736,7 @@ pub async fn transfer(
     if committed.state != "installed" {
         return Err("Energia did not confirm map activation".into());
     }
-    let (_, maps) = inventory(link, expected).await?;
+    let (_, maps, _) = inventory(link, expected).await?;
     if !maps.contains(&identity) {
         return Err("Map is missing from Energia’s installed list".into());
     }

@@ -52,7 +52,58 @@ public final class Launcher extends Activity {
         // Initialize from Java so JNI resolves btleplug with the app class loader.
         System.loadLibrary("movendo_connect");
         initBluetooth();
-        startActivity(new Intent(this, NativeActivity.class));
+        startActivity(new Intent(this, MapsActivity.class));
         finish();
+    }
+
+    private static native boolean requested();
+    private static native void fix(double lon, double lat, double age);
+    public static final class MapsActivity extends NativeActivity implements android.location.LocationListener {
+        private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        private android.location.LocationManager manager;
+        private final Runnable timeout = () -> { stopLocation(); fix(0,0,-1); };
+        private final Runnable check = new Runnable() {
+            public void run() {
+                if (requested()) {
+                    if (checkSelfPermission(permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                        locate();
+                    else requestPermissions(new String[]{permission.ACCESS_COARSE_LOCATION}, 4);
+                }
+                handler.postDelayed(this, 750);
+            }
+        };
+        @Override protected void onResume() { super.onResume(); handler.post(check); }
+        @Override protected void onPause() {
+            handler.removeCallbacks(check);
+            if (manager != null) timeout.run();
+            super.onPause();
+        }
+        @Override public void onRequestPermissionsResult(int code,String[] p,int[] result) {
+            super.onRequestPermissionsResult(code,p,result);
+            if (code==4) {
+                if (result.length>0 && result[0]==PackageManager.PERMISSION_GRANTED) locate();
+                else fix(0,0,-1);
+            }
+        }
+        private void locate() {
+            manager = getSystemService(android.location.LocationManager.class);
+            try {
+                manager.requestSingleUpdate(android.location.LocationManager.NETWORK_PROVIDER,this,null);
+                handler.postDelayed(timeout,15000);
+            } catch (RuntimeException unavailable) { timeout.run(); }
+        }
+        private void stopLocation() {
+            handler.removeCallbacks(timeout);
+            if (manager!=null) manager.removeUpdates(this);
+            manager=null;
+        }
+        public void onLocationChanged(android.location.Location p) {
+            stopLocation();
+            fix(p.getLongitude(),p.getLatitude(),
+                (android.os.SystemClock.elapsedRealtimeNanos()-p.getElapsedRealtimeNanos())/1e9);
+        }
+        public void onProviderDisabled(String provider) { timeout.run(); }
+        public void onProviderEnabled(String provider) {}
+        public void onStatusChanged(String provider,int status,Bundle extras) {}
     }
 }

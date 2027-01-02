@@ -123,6 +123,8 @@ struct Controller {
     client: reqwest::Client,
     connection: Option<DeviceLink>,
     nearby: Vec<Nearby>,
+    results: Option<(&'static str, crate::discovery::Matches)>,
+    gap: Option<[i32; 2]>,
     catalog: Option<Catalog>,
     parent: Option<String>,
     selected: HashSet<String>,
@@ -174,7 +176,13 @@ impl Controller {
                 if self.selected.contains(&r.id) {
                     total += r.package.as_ref().map(|p| p.size).unwrap_or(0);
                 }
-                if r.parent_id != self.parent {
+                let hint = self
+                    .results
+                    .as_ref()
+                    .and_then(|(_, hits)| hits.iter().find(|(id, _)| id == &r.id));
+                if self.results.is_some() && hint.is_none()
+                    || self.results.is_none() && r.parent_id != self.parent
+                {
                     continue;
                 }
                 let installed = r
@@ -186,13 +194,25 @@ impl Controller {
                         "{} · {}{}",
                         maps::size(p.size),
                         p.version,
-                        if installed { " · Installed" } else { "" }
+                        if self.free.is_none() {
+                            " · Unknown"
+                        } else if installed {
+                            " · Installed"
+                        } else if self.installed.iter().any(|i| i.region_id == r.id) {
+                            " · Update"
+                        } else {
+                            " · Missing"
+                        }
                     ),
                     None => "Browse regions".into(),
                 };
                 rows.push(MapRow {
                     id: r.id.clone().into(),
-                    label: r.name.clone().into(),
+                    label: match hint {
+                        Some((_, why)) if !why.is_empty() => format!("{} · {why}", r.name),
+                        _ => r.name.clone(),
+                    }
+                    .into(),
                     detail: detail.into(),
                     folder: r.package.is_none(),
                     selected: self.selected.contains(&r.id),
@@ -200,6 +220,19 @@ impl Controller {
                 });
             }
         }
+        if self.page == "maps"
+            && let Some((title, hits)) = &self.results
+        {
+            trail = title.into();
+            let order: std::collections::HashMap<_, _> = hits
+                .iter()
+                .enumerate()
+                .map(|(i, (id, _))| (id.as_str(), i))
+                .collect();
+            rows.sort_by_key(|r| order.get(r.id.as_str()).copied());
+        }
+        let has_gap = self.gap.is_some();
+        let loaded = self.catalog.is_some();
         let page = self.page;
         let message = self.message.clone();
         let name = self
@@ -245,6 +278,8 @@ impl Controller {
         };
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
             ui.set_page(page.into());
+            ui.set_has_gap(has_gap);
+            ui.set_loaded(loaded);
             ui.set_heading(
                 match page {
                     "pairing" => "Find your Energia",
@@ -352,6 +387,8 @@ impl Controller {
             old.disconnect().await;
         }
         self.installed.clear();
+        self.gap = None;
+        self.results = None;
         self.free = None;
         self.page = "welcome";
         self.message = "Pairing confirmed. This is now your default Energia.".into();
@@ -379,6 +416,8 @@ impl Controller {
         self.connection = None;
         self.free = None;
         self.installed.clear();
+        self.gap = None;
+        self.results = None;
         #[cfg(feature = "simulation")]
         if self.simulation {
             let link =
@@ -411,7 +450,11 @@ impl Controller {
             .connection
             .as_ref()
             .ok_or("Reconnect your default Energia in Settings")?;
-        let (free, installed) = maps::inventory(c, &c.device().device_id).await?;
+        let (free, installed, gap) = maps::inventory(c, &c.device().device_id).await?;
+        self.gap = gap;
+        if gap.is_some() && self.page == "home" {
+            self.message = "Recent gap in map coverage. Check Offline maps in Settings.".into();
+        }
         self.free = Some(free);
         self.installed = installed;
         Ok(())
@@ -424,6 +467,7 @@ impl Controller {
         let catalog = Catalog::fetch(&self.client, url).await?;
         self.settings.catalog_url = url.into();
         self.settings.save(&self.root)?;
+        self.results = None;
         self.catalog = Some(catalog);
         self.parent = None;
         self.selected.clear();
@@ -656,6 +700,51 @@ impl Controller {
         self.refresh().await
     }
 
+    async fn find(&mut self, mode: &str, xml: Option<&str>) -> Result<()> {
+        self.results = None;
+        self.message.clear();
+        let catalog = self.catalog.as_ref().ok_or("Load the map catalog first")?;
+        let (title, hits) = match mode {
+            "near" => {
+                self.busy = true;
+                self.message = "Checking foreground location…".into();
+                self.show();
+                let point = crate::location::request(self.simulation).await?;
+                let hits = crate::discovery::nearby(catalog, point);
+                self.message = if hits.first().is_some_and(|r| r.1 != "Inside") {
+                    "Outside mapped regions. Showing nearby maps.".into()
+                } else {
+                    String::new()
+                };
+                ("Near me", hits)
+            }
+            "gap" => {
+                let [x, y] = self.gap.ok_or("No recent coverage gap")?;
+                self.message = "Approximate area of the last missing rider tile.".into();
+                (
+                    "Recent gap",
+                    crate::discovery::nearby(catalog, [x as f64 / 100., y as f64 / 100.]),
+                )
+            }
+            _ => {
+                let xml = match xml {
+                    Some(input) => input,
+                    None if self.simulation => include_str!("../tests/fixtures/sparse.gpx"),
+                    _ => return Err("Paste GPX track or route data".into()),
+                };
+                self.message =
+                    "Route crosses these region bounds. Detail may vary along the way.".into();
+                ("GPX route", crate::discovery::route(catalog, xml)?)
+            }
+        };
+        if hits.is_empty() {
+            self.message = "No matching regions. Browse the catalog instead.".into();
+        } else {
+            self.results = Some((title, hits));
+        }
+        Ok(())
+    }
+
     async fn action(&mut self, action: &str) -> Result<()> {
         match action {
             "scan" | "pair-another" => self.scan().await?,
@@ -673,6 +762,11 @@ impl Controller {
             }
             "reconnect" => self.reconnect().await?,
             "maps" => self.open_maps().await?,
+            "near" | "gap" | "sample" => {
+                self.find(action, None).await?;
+            }
+            _ if action.starts_with("gpx:") => self.find("route", Some(&action[4..])).await?,
+            "up" if self.results.take().is_some() => self.message.clear(),
             "up" => {
                 self.parent = self
                     .catalog
@@ -701,9 +795,9 @@ impl Controller {
                         .catalog
                         .as_ref()
                         .and_then(|c| {
-                            c.regions
-                                .iter()
-                                .find(|r| r.id == id && r.parent_id == self.parent)
+                            c.regions.iter().find(|r| {
+                                r.id == id && (r.parent_id == self.parent || self.results.is_some())
+                            })
                         })
                         .ok_or("Unknown map region")?;
                     if r.package.is_none() {
@@ -742,7 +836,7 @@ pub async fn run(ui: slint::Weak<AppWindow>, mut input: Receiver<String>, stop: 
             client: maps::client()?,
             connection: None,
             nearby: Vec::new(),
-            catalog: None,
+            results:None,gap:None,catalog: None,
             parent: None,
             selected: HashSet::new(),
             installed: Vec::new(),
@@ -770,7 +864,7 @@ pub async fn run(ui: slint::Weak<AppWindow>, mut input: Receiver<String>, stop: 
                 _ = sleep(Duration::from_secs(3)) => {
                     if let Some(link) = &c.connection
                         && !link.is_connected().await {
-                        c.connection = None; c.free = None; c.installed.clear();
+                        c.connection = None; c.free = None; c.installed.clear(); c.gap=None;c.results=None;
                         if let Err(e) = c.reconnect().await { c.message = e; }
                         c.busy = false; c.show();
                     }
@@ -814,6 +908,8 @@ mod tests {
             client: maps::client().unwrap(),
             connection: None,
             nearby: Vec::new(),
+            results: None,
+            gap: None,
             catalog: None,
             parent: None,
             selected: HashSet::new(),
@@ -844,6 +940,12 @@ mod tests {
         c.action("cancel-pair").await.unwrap();
         c.action("skip").await.unwrap();
         c.action("maps").await.unwrap();
+        c.action("gap").await.unwrap();
+        assert!(c.results.as_ref().unwrap().1[0].0.ends_with("east"));
+        c.action("sample").await.unwrap();
+        assert_eq!(c.results.as_ref().unwrap().1.len(), 2);
+        assert!(c.selected.is_empty());
+        c.action("up").await.unwrap();
         for id in [
             "europe",
             "nl",

@@ -185,6 +185,9 @@ impl Link for SimLink {
         let state = self.state.borrow();
         let mut value = json!({ "schema":1, "device_id":self.device.device_id, "free_bytes":64*1024*1024, "state":if state.committed { "installed" } else if state.transfer.is_some() { "receiving" } else { "idle" }, "offset":state.bytes.len(), "error":null });
         if let Some(index) = state.list {
+            if index >= state.installed.len() {
+                value["gap_e2"] = json!([513, 5209]);
+            }
             value["installed"] = state
                 .installed
                 .get(index)

@@ -14,6 +14,7 @@ targets:
       properties:
         CFBundleDisplayName: Movendo Connect
         NSBluetoothAlwaysUsageDescription: Find and connect to your Movendo Energia 1.
+        NSLocationWhenInUseUsageDescription: Suggest nearby offline maps on this phone.
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:

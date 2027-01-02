@@ -1,5 +1,7 @@
 mod bluetooth;
 mod controller;
+mod discovery;
+mod location;
 mod maps;
 #[cfg(feature = "simulation")]
 mod simulation;
